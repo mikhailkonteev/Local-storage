@@ -9,9 +9,9 @@ from pathlib import Path
 
 
 MAGIC = b"LOCALKV1"
-HEADER = struct.Struct("<8sQQQ")  # метка, число ячеек, число ключей, объём старых записей
+HEADER = struct.Struct("<8sQQQ")  # метка, ячейки, ключи, устаревшие байты
 ADDRESS = struct.Struct("<Q")     # смещение от начала файла
-RECORD = struct.Struct("<QII")    # адрес следующей записи, длины ключа и значения
+RECORD = struct.Struct("<QII")    # следующая запись, длины ключа и значения
 INITIAL_SIZE = 64
 
 
@@ -46,6 +46,23 @@ def _append(file, link, next_address, key, data):
     file.write(data)
     file.seek(link)
     file.write(ADDRESS.pack(address))
+
+
+def _equal(left, right, ignore_case):
+    # В Python True == 1, но в хранилище это разные типы.
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, str) and ignore_case:
+        return left.casefold() == right.casefold()
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _equal(a, b, ignore_case) for a, b in zip(left, right)
+        )
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _equal(left[k], right[k], ignore_case) for k in left
+        )
+    return left == right
 
 
 class Storage:
@@ -88,7 +105,9 @@ class Storage:
             if not address:
                 return
             self.file.seek(address)
-            next_address, key_len, value_len = RECORD.unpack(_read(self.file, RECORD.size))
+            next_address, key_len, value_len = RECORD.unpack(
+                _read(self.file, RECORD.size)
+            )
             key = _read(self.file, key_len)
             yield address, next_address, key, value_len
             address = next_address
@@ -96,7 +115,7 @@ class Storage:
             raise ValueError("Повреждена цепочка записей")
 
     def _find(self, key):
-        """Ссылка на запись хранится в ячейке или в начале предыдущей записи."""
+        """Ссылка находится в ячейке или в начале предыдущей записи."""
         link = _cell(key, self.size)
         for address, next_address, stored_key, length in self._chain(link):
             if stored_key == key:
@@ -104,8 +123,10 @@ class Storage:
             link = address
         return link, 0, None
 
-    def get(self, key):
+    def get(self, key, ignore_case=False):
         """Получить значение или вызвать KeyError, если ключа нет."""
+        if ignore_case:
+            key = self._match_key(key)
         _, _, length = self._find(key.encode("utf-8"))
         if length is None:
             raise KeyError(key)
@@ -114,7 +135,9 @@ class Storage:
     def set(self, key, value):
         """Добавить ключ или заменить его значение."""
         key = key.encode("utf-8")
-        data = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        data = json.dumps(
+            value, ensure_ascii=False, allow_nan=False
+        ).encode("utf-8")
         if len(key) >= 2**32 or len(data) >= 2**32:
             raise ValueError("Ключ или значение занимает 4 ГиБ или больше")
         link, next_address, old_length = self._find(key)
@@ -138,11 +161,49 @@ class Storage:
         self.waste += RECORD.size + len(encoded) + length
         self._save()
 
-    def _records(self):
+    def _entries(self):
         for index in range(self.size):
             cell = HEADER.size + index * ADDRESS.size
             for _, _, key, length in self._chain(cell):
-                yield key, _read(self.file, length)
+                yield key, length
+
+    def _records(self):
+        for key, length in self._entries():
+            yield key, _read(self.file, length)
+
+    def keys(self):
+        """Перебрать ключи без чтения значений."""
+        for key, _ in self._entries():
+            yield key.decode("utf-8")
+
+    def prefix(self, prefix, ignore_case=False):
+        """Вернуть пары, ключи которых начинаются с заданной строки."""
+        if ignore_case:
+            prefix = prefix.casefold()
+        for key, length in self._entries():
+            name = key.decode("utf-8")
+            text = name.casefold() if ignore_case else name
+            if text.startswith(prefix):
+                yield name, json.loads(_read(self.file, length))
+
+    def find(self, value, ignore_case=False):
+        """Искать по полному значению с учётом типа JSON."""
+        for key, stored in self.items():
+            if _equal(stored, value, ignore_case):
+                yield key, stored
+
+    def _match_key(self, key):
+        """При совпадении нескольких написаний нужен точный ключ."""
+        match = None
+        target = key.casefold()
+        for name in self.keys():
+            if name.casefold() == target:
+                if match is not None:
+                    raise ValueError("Несколько совпадений, уточните регистр")
+                match = name
+        if match is None:
+            raise KeyError(key)
+        return match
 
     def items(self):
         """Прочитать все пары по одной."""
@@ -157,7 +218,8 @@ class Storage:
             self._rebuild(self.size * 2)
         elif self.size > INITIAL_SIZE and self.count < self.size // 4:
             self._rebuild(self.size // 2)
-        elif self.waste > 64 * 1024 and self.waste * 2 > self.file.seek(0, os.SEEK_END):
+        elif (self.waste > 64 * 1024 and
+              self.waste * 2 > self.file.seek(0, os.SEEK_END)):
             self._rebuild(self.size)
 
     def _rebuild(self, size):
@@ -167,7 +229,7 @@ class Storage:
             with path.open("w+b") as file:
                 _initialize(file, size, self.count)
                 for key, data in self._records():
-                    # Ключи уже уникальны, можно сразу вставлять в начало цепочки.
+                    # Уникальные ключи вставляем в начало цепочки.
                     cell = _cell(key, size)
                     first = _first_address(file, cell)
                     _append(file, cell, first, key, data)

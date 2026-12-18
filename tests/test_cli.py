@@ -33,7 +33,9 @@ class CommandTests(unittest.TestCase):
 
     def test_batch_and_types(self):
         self.command("create")
-        self.command("set", "имя", "Анна", "age", "20", "flag", "true", "x", "null")
+        self.command(
+            "set", "имя", "Анна", "age", "20", "flag", "true", "x", "null"
+        )
         self.command("set", "number", "1.5", "age", "21")
         self.assertEqual(self.command("get", "имя"), "Анна\n")
         self.assertEqual(self.command("get", "flag"), "true\n")
@@ -84,7 +86,9 @@ class CommandTests(unittest.TestCase):
         self.command("create")
         for bad in ("invalid", "123", "[1, 2]", '["x"]'):
             with self.subTest(bad=bad):
-                self.source.write_text('["ключ", 10]\n' + bad, encoding="utf-8")
+                self.source.write_text(
+                    '["ключ", 10]\n' + bad, encoding="utf-8"
+                )
                 error = self.command("load", str(self.source), status=1)
                 self.assertIn("Строка 2", error)
                 self.assertEqual(self.command("get", "ключ"), "10\n")
@@ -117,4 +121,6 @@ class CommandTests(unittest.TestCase):
         self.assertIn("create", launch("--help"))
         launch("create", self.path)
         launch("set", self.path, "имя", "Алексей", "город", "Санкт-Петербург")
-        self.assertEqual(launch("get", self.path, "город"), "Санкт-Петербург\n")
+        self.assertEqual(
+            launch("get", self.path, "город"), "Санкт-Петербург\n"
+        )

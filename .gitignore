@@ -5,3 +5,8 @@ htmlcov/
 .venv/
 .idea/
 *.kv
+*.access.json
+*.access.tmp
+*.pem
+.pytest_cache/
+submission/
